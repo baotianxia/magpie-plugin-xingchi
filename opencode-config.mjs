@@ -41,7 +41,8 @@ function isTextModel(id, row) {
   )
 }
 
-// 星驰模板只给总窗和输出。为输出预留空间，显式给 OpenCode 的自动压缩提供输入窗。
+// 星驰模板只给总窗和输出。Magpie 会把显式 input 当作 OpenCode 的窗口，
+// 因此只在用户指定时传入，避免在 OpenCode 预留压缩缓冲之前再扣一次输出上限。
 function modelLimit(id, override = {}) {
   const spec = MODELS[id] ?? FALLBACK
   if (
@@ -50,11 +51,16 @@ function modelLimit(id, override = {}) {
   ) {
     throw new Error(`modelLimits[${JSON.stringify(id)}] must contain only context, input, output`)
   }
-  const { context = spec.context, output = spec.output, input = context - output } = override
-  if (![context, input, output].every((n) => Number.isSafeInteger(n) && n > 0) || input + output > context) {
-    throw new Error(`modelLimits[${JSON.stringify(id)}] must use positive safe integers with input + output <= context`)
+  const { context = spec.context, output = spec.output, input } = override
+  const limit = { context, output }
+  if (input !== undefined) limit.input = input
+  if (!Object.values(limit).every((n) => Number.isSafeInteger(n) && n > 0) || output >= context) {
+    throw new Error(`modelLimits[${JSON.stringify(id)}] must use positive safe integers with output < context`)
   }
-  return { context, input, output }
+  if (input !== undefined && input > context - output) {
+    throw new Error(`modelLimits[${JSON.stringify(id)}] requires input + output <= context`)
+  }
+  return limit
 }
 
 // Magpie 和直连导出共用过滤、去重、限额和推理档位；只在 Magpie 侧探测工具。

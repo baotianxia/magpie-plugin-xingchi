@@ -337,7 +337,8 @@ magpie plugin options magpie-plugin-xingchi "$(echo "$opts" | jq -c '.turnGuard 
 
 星驰「使用 API 密钥 → OpenCode」里的 OpenAI 模型表是静态模板，不能用它判断一把 key 能用哪些模型。
 插件在 `opencode-config.mjs` 中按该模板补名称、总上下文、输出上限和推理档位。`gpt-6.3-astra`
-的总上下文为 **1,050,000 tokens**，预留 128,000 输出后，输入窗口为 **922,000 tokens**。
+的总上下文为 **1,050,000 tokens**，单次输出上限为 **128,000 tokens**。默认按模板只传这两个值。
+Magpie 会将显式的 `input` 作为 OpenCode 的窗口；插件不再从总窗口中预先扣除输出上限。
 未收录的文本模型沿用 128,000 总上下文和 32,768 输出的保守默认值。
 
 可以在 Magpie 插件选项中按模型 ID 修改限额（以下是要合并的片段，命令行写回注意保留其他选项，见「选 UA」）：
@@ -351,7 +352,7 @@ magpie plugin options magpie-plugin-xingchi "$(echo "$opts" | jq -c '.turnGuard 
 }
 ```
 
-三个字段均为正整数，省略 `input` 时按 `context - output` 计算，指定时要求 `input + output <= context`。
+各字段均为正整数，`output` 必须小于 `context`。仅在需要限制输入时设置 `input`，并满足 `input + output <= context`。
 修改后重新获取模型清单。这些值影响客户端的上下文预算和自动压缩，不会改变星驰的模型权限或网关轮次限制。
 
 工具能力由实测决定（见「按模型的上游通道」），不写死在清单里。

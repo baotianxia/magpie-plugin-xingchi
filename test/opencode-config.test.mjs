@@ -4,12 +4,12 @@ import { XingchiPlugin } from "../index.mjs"
 import { buildOpenCodeConfig, fetchOpenCodeConfig } from "../opencode-config.mjs"
 import { parseArgs, pluginModelLimits } from "../scripts/export-opencode-config.mjs"
 
-test("GPT-6.3 Astra reserves the template output budget and skips the generic 128k fallback", () => {
+test("GPT-6.3 Astra exports the full template window without a synthetic input cap", () => {
   const config = buildOpenCodeConfig([{ id: "gpt-6.2-sol" }, { id: "gpt-6.3-astra" }])
   const entry = config.providers.xingchi.models["gpt-6.3-astra"]
 
   expect(config.model).toBe("xingchi/gpt-6.3-astra")
-  expect(entry.limit).toEqual({ context: 1050000, input: 922000, output: 128000 })
+  expect(entry.limit).toStrictEqual({ context: 1050000, output: 128000 })
   expect(entry.body).toEqual({ store: false })
   expect(entry.capabilities.reasoning.effort).toEqual(["low", "medium", "high", "xhigh", "max"])
 })
@@ -26,7 +26,7 @@ test("OpenCode import includes only text models from the input API key", () => {
   expect(Object.keys(config.providers.xingchi.models)).toEqual(["gpt-6.3-astra", "sample/coder"])
   expect(config.providers.xingchi.models["sample/coder"].name).toBe("Custom coder")
   expect(config.providers.xingchi.models["sample/coder"].limit).toEqual({
-    context: 128000, input: 95232, output: 32768,
+    context: 128000, output: 32768,
   })
   expect(JSON.stringify(config)).not.toContain("gpt-image-2")
 })
@@ -47,13 +47,33 @@ test("model limit overrides are validated and fit the input/output budget", () =
     modelLimits: { "gpt-6.3-astra": { context: 500000, output: 64000 } },
   })
   expect(config.providers.xingchi.models["gpt-6.3-astra"].limit).toEqual({
-    context: 500000, input: 436000, output: 64000,
+    context: 500000, output: 64000,
   })
   expect(() => buildOpenCodeConfig(["gpt-6.3-astra"], {
     modelLimits: { "gpt-6.3-astra": { context: 100, input: 80, output: 80 } },
   })).toThrow("input + output <= context")
   expect(() => buildOpenCodeConfig(["new-model"], { modelLimits: { "new-model": { output: -1 } } }))
     .toThrow("positive safe integers")
+  expect(() => buildOpenCodeConfig(["new-model"], { modelLimits: { "new-model": { context: 32768 } } }))
+    .toThrow("output < context")
+})
+
+test("a live Astra listing only limits the input window when the user specifies it", async () => {
+  const originalFetch = globalThis.fetch
+  try {
+    globalThis.fetch = async (url) => String(url).endsWith("/models")
+      ? Response.json({ data: [{ id: "gpt-6.3-astra" }] })
+      : Response.json({ output: [] })
+    const id = "gpt-6.3-astra"
+    const auth = { type: "api", key: "offline-astra-fixture" }
+    for (const override of [{}, { input: 922000 }]) {
+      const plugin = await XingchiPlugin({}, { modelLimits: { [id]: override } })
+      const models = await plugin.provider.models({ models: {} }, { auth })
+      expect(models[id].limit).toStrictEqual({ context: 1050000, output: 128000, ...override })
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })
 
 test("invalid rows and OpenCode placeholders are not copied into the config", () => {
@@ -119,7 +139,7 @@ test("Magpie and direct export apply the same overrides; only Magpie probes tool
     const provider = {}
     await plugin.config({ provider })
     expect(provider.xingchi.models["gpt-6.3-astra"].limit).toEqual({
-      context: 500000, input: 436000, output: 64000,
+      context: 500000, output: 64000,
     })
 
     const models = await plugin.provider.models(provider.xingchi, { auth: { type: "api", key: "sk-test" } })
@@ -142,11 +162,11 @@ test("Magpie keeps the existing GPT-5 models and adds the new Astra aliases", as
   await plugin.config({ provider })
   const { models } = provider.xingchi
   for (const id of ["gpt-6", "gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra", "gpt-5.4", "gpt-5.5"]) {
-    expect(models[id].limit).toEqual({ context: 1050000, input: 922000, output: 128000 })
+    expect(models[id].limit).toStrictEqual({ context: 1050000, output: 128000 })
   }
   expect(models["gpt-5.4"].variants).not.toHaveProperty("max")
-  expect(models["gpt-5.4-mini"].limit).toEqual({ context: 400000, input: 272000, output: 128000 })
-  expect(models["gpt-5.3-codex-spark"].limit).toEqual({ context: 128000, input: 96000, output: 32000 })
+  expect(models["gpt-5.4-mini"].limit).toEqual({ context: 400000, output: 128000 })
+  expect(models["gpt-5.3-codex-spark"].limit).toEqual({ context: 128000, output: 32000 })
 })
 
 test("config exporter accepts a password prompt and a path, never a command-line key", () => {
