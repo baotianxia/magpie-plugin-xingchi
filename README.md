@@ -22,6 +22,27 @@ magpie plugin add ./magpie-plugin-xingchi
 
 之后模型以 `xingchi/gpt-5.6` 这样的 id 出现。
 
+## 生成 OpenCode 2 直连配置（可选）
+
+通过 Magpie 使用 OpenCode 时不需要导出。升级插件后运行 `magpie provider refresh xingchi`，
+在 OpenCode 的 `/models` 中选择 `magpie/xingchi/…`。刷新会触发下文的工具能力探测。
+
+如需直接连接星驰，在插件目录运行以下命令（Node.js 18+）：
+
+```sh
+node scripts/export-opencode-config.mjs --output opencode.xingchi.jsonc
+```
+
+脚本从环境变量 `XINGCHI_API_KEY` 读取密钥，未设置时在终端提示输入（不回显）。它只请求一次
+`GET https://api.xingchiapi.com/v1/models`，按返回的文本模型生成配置，沿用已启用插件的
+`modelLimits`。请求失败或没有文本模型时会报错退出。省略 `--output` 时输出到标准输出，
+指定路径时只新建文件，已有文件不会被覆盖。
+
+将导出文件的 `providers.xingchi` 合并到项目或 `~/.config/opencode/` 下的 `opencode.json(c)`；
+如需设为默认模型，再复制顶层的 `model`。导出的配置只记录环境变量名，运行 OpenCode 的环境需提供
+同一把 `XINGCHI_API_KEY`。在 `/models` 中选择 `xingchi/…` 即可直连；直连请求不经过 Magpie 的
+轮次守护、协议改写和工具能力探测。换 key 或分组后请重新导出。
+
 ## 设置页
 
 插件带一个「星驰轮次守护」设置页（Magpie 左侧导航），可调启用、超限处理方式、折叠段写法、阈值、
@@ -314,9 +335,24 @@ magpie plugin options magpie-plugin-xingchi "$(echo "$opts" | jq -c '.turnGuard 
 登录后插件拉网关的**实时清单**（`/v1/models`），只列出这个账号池现在真能用的文本模型；
 图片模型（`gpt-image-*`）过滤掉。
 
-静态兜底清单里有 16 个 id 及其上下文/输出上限（取 omp 内置目录里同名 id 的值：
-`gpt-5.6-*`、`gpt-6-*` 为 272000/128000，`gpt-6.1-*` 为 500000/128000，目录里没有的
-用通用默认 128000/32768），只用来给实时清单补名字和上限。
+星驰「使用 API 密钥 → OpenCode」里的 OpenAI 模型表是静态模板，不能用它判断一把 key 能用哪些模型。
+插件在 `opencode-config.mjs` 中按该模板补名称、总上下文、输出上限和推理档位。`gpt-6.3-astra`
+的总上下文为 **1,050,000 tokens**，预留 128,000 输出后，输入窗口为 **922,000 tokens**。
+未收录的文本模型沿用 128,000 总上下文和 32,768 输出的保守默认值。
+
+可以在 Magpie 插件选项中按模型 ID 修改限额（以下是要合并的片段，命令行写回注意保留其他选项，见「选 UA」）：
+
+```json
+{
+  "modelLimits": {
+    "gpt-6.3-astra": { "context": 500000, "output": 64000 },
+    "custom-coder": { "context": 200000, "input": 160000, "output": 32000 }
+  }
+}
+```
+
+三个字段均为正整数，省略 `input` 时按 `context - output` 计算，指定时要求 `input + output <= context`。
+修改后重新获取模型清单。这些值影响客户端的上下文预算和自动压缩，不会改变星驰的模型权限或网关轮次限制。
 
 工具能力由实测决定（见「按模型的上游通道」），不写死在清单里。
 

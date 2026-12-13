@@ -25,8 +25,9 @@
 //    把超阈值的早期轮次折叠成摘要；网关仍判超限时紧急折叠并重试一次。
 //    详见下面「轮次上限」一节。
 
+import { BASE_URL, DEFAULT_USER_AGENT, MODELS, fetchModelRows, modelCatalog } from "./opencode-config.mjs"
+
 const PROVIDER = "xingchi"
-const BASE_URL = "https://api.xingchiapi.com/v1"
 
 // 网关放行的客户端 token（UA 的 "<token>/" 位置，实测）。
 const ALLOWED_UA_TOKENS = new Set([
@@ -53,7 +54,7 @@ const ALLOWED_UA_TOKENS = new Set([
 // （版本号取各自 npm 上的当前版本）。
 // 供 options.userAgent 选择，也用作默认 UA。
 const UA_PRESETS = {
-  opencode: "opencode/1.19.6",
+  opencode: DEFAULT_USER_AGENT,
   claude: "claude-cli/2.1.327 (external, cli)",
   cline: "Cline/3.0.74",
   cursor: "Cursor/1.0.3",
@@ -65,32 +66,6 @@ const UA_PRESETS = {
 
 const DEFAULT_UA_KEY = "opencode"
 const DEFAULT_UA = UA_PRESETS[DEFAULT_UA_KEY]
-
-// 文本模型的静态兜底清单（网关另有 gpt-image-* 图片模型，其生图接口对本账号未开通，故不暴露）。
-// context/output 取 omp 内置目录里同名 id 的值（gpt-5.6-* 与 gpt-6-* 为 272000/128000，
-// gpt-6.1-* 为 500000/128000）；目录里没有的按 omp 的通用默认值 128000/32768。
-//
-// 这份清单只是兜底：登录后 provider.models 钩子会拉网关的实时清单，并逐个实测
-// 模型能不能带工具调用（见 probeToolSupport）。网关按模型分上游账号池，池子会变
-// （同一个模型昨天不支持工具、今天支持），所以能力不能写死在清单里。
-const MODELS = {
-  "gpt-5.6": { name: "GPT-5.6", context: 272000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
-  "gpt-5.6-sol": { name: "GPT-5.6 Sol", context: 272000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
-  "gpt-5.6-terra": { name: "GPT-5.6 Terra", context: 272000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
-  "gpt-5.6-luna": { name: "GPT-5.6 Luna", context: 272000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
-  "gpt-6": { name: "GPT-6", context: 272000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
-  "gpt-6-sol": { name: "GPT-6 Sol", context: 272000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
-  "gpt-6-luna": { name: "GPT-6 Luna", context: 272000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
-  "gpt-6-astra": { name: "GPT-6 Astra", context: 272000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
-  "gpt-6.1-sol": { name: "GPT-6.1 Sol", context: 500000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
-  "gpt-6.1-terra": { name: "GPT-6.1 Terra", context: 500000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
-  "gpt-5.5": { name: "GPT-5.5", context: 128000, output: 32768, efforts: ["low", "medium", "high", "xhigh"] },
-  "gpt-5.4": { name: "GPT-5.4", context: 128000, output: 32768, efforts: ["low", "medium", "high", "xhigh"] },
-  "gpt-5.4-mini": { name: "GPT-5.4 Mini", context: 128000, output: 32768, efforts: ["low", "medium", "high", "xhigh"] },
-  "gpt-5.3-codex-spark": { name: "GPT-5.3 Codex Spark", context: 128000, output: 32768, efforts: ["low", "medium", "high", "xhigh"] },
-  "gpt-5.2": { name: "GPT-5.2", context: 128000, output: 32768, efforts: ["low", "medium", "high", "xhigh"] },
-  "codex-auto-review": { name: "Codex Auto Review", context: 128000, output: 32768, efforts: ["low", "medium", "high", "xhigh"] },
-}
 
 function uaToken(ua) {
   if (!ua) return null
@@ -907,20 +882,6 @@ async function handleTurnLimit(res, { input, init, headers, requestText, bodyIsT
   return retry
 }
 
-function modelEntry(spec, id, toolCall = true) {
-  const variants = {}
-  for (const effort of spec.efforts) variants[effort] = {}
-  return {
-    id,
-    name: spec.name,
-    limit: { context: spec.context, output: spec.output },
-    reasoning: true,
-    tool_call: toolCall,
-    modalities: { input: ["text"] },
-    variants,
-  }
-}
-
 // 探测一个模型能不能带工具调用。
 //
 // 网关按模型分上游账号池，池子会变：同一个模型今天能带工具、明天可能不能
@@ -1238,6 +1199,7 @@ export const XingchiPlugin = async (input, options) => {
   const userAgent = resolveUserAgent(options?.userAgent)
   // options.turnGuard：false 关闭轮次折叠；对象覆盖阈值等参数（见 README）。
   const turnGuard = resolveTurnGuard(options?.turnGuard)
+  const modelLimits = options?.modelLimits
   const panelBase = panelBaseFrom(baseUrl)
   // options.checkinEnabled：false 时宿主调签到直接返回 inactive，不发请求。
   const checkinEnabled = options?.checkinEnabled !== false
@@ -1249,7 +1211,7 @@ export const XingchiPlugin = async (input, options) => {
         name: "星驰 Xingchi",
         npm: "@ai-sdk/openai", // OpenAI Responses
         api: baseUrl,
-        models: Object.fromEntries(Object.entries(MODELS).map(([id, spec]) => [id, modelEntry(spec, id)])),
+        models: modelCatalog(Object.keys(MODELS), modelLimits),
       }
     },
 
@@ -1347,45 +1309,17 @@ export const XingchiPlugin = async (input, options) => {
         const ua = pickUserAgent(null, userAgent)
         let data
         try {
-          const res = await fetch(`${baseUrl}/models`, {
-            headers: { authorization: `Bearer ${auth.key}`, "user-agent": ua },
-          })
-          if (!res.ok) return provider.models
-          const body = await res.json()
-          if (!Array.isArray(body?.data)) return provider.models
-          data = body.data
+          data = await fetchModelRows(auth.key, { baseUrl, ua })
         } catch {
           return provider.models
         }
 
-        // 网关的实时清单：它只列出这个账号池现在真能用的模型（清单之外的模型
-        // 会报 "not supported by any configured account"），所以以它为准，
-        // 静态 MODELS 只用来补每个模型的名字和上下文/输出上限。
-        const out = {}
-        const ids = []
-        for (const row of data) {
-          const id = row?.id
-          if (!id || id.startsWith("gpt-image")) continue
-          ids.push(id)
-          const spec = MODELS[id]
-          if (spec) {
-            out[id] = modelEntry(spec, id)
-            continue
-          }
-          // 网关上新出现的文本模型：保守的上下文/输出上限，避免超过上游限制。
-          out[id] = {
-            id,
-            name: row.display_name ?? id,
-            limit: { context: 128000, output: 32768 },
-            reasoning: false,
-            tool_call: true,
-            modalities: { input: ["text"] },
-          }
-        }
+        // 只给当前账号池返回的模型补规格，不能把整个静态模板并进去。
+        const out = modelCatalog(data, modelLimits)
 
         // 逐个实测工具调用能力（缓存 6 小时）。探测失败就保持原值。
         // 探测是真请求，一次最多几个并发，别把网关打出限流。
-        await mapWithLimit(ids, 4, async (id) => {
+        await mapWithLimit(Object.keys(out), 4, async (id) => {
           const cached = cachedProbe(baseUrl, auth.key, id)
           if (cached !== undefined) {
             out[id].tool_call = cached
